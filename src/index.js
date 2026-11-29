@@ -38,11 +38,12 @@ export default {
       if (req.method === 'POST' && url.pathname === '/api/login') return await login(req, env);
       if (req.method === 'POST' && url.pathname === '/api/submit') return await submit(req, env);
       if (req.method === 'POST' && url.pathname === '/api/chunk') return await saveChunk(req, url, env);
-      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk)?$/);
+      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk|\/xlsx)?$/);
       if (req.method === 'GET' && m) {
         const row = await env.DB.prepare("SELECT value FROM config WHERE key = 'admin_key'").first();
         if (!row || row.value !== m[1]) return new Response('Not found', { status: 404 });
-        return m[2] ? await readChunk(url, env) : await teacherPage(env);
+        if (m[2] === '/xlsx') return await excelFile(env);
+        return m[2] ? await readChunk(url, env) : await teacherPage(env, m[1]);
       }
       return new Response('Not found', { status: 404 });
     } catch (e) {
@@ -202,7 +203,7 @@ const kst = (iso) => {
   return `${t.getUTCMonth() + 1}/${t.getUTCDate()} ${p(t.getUTCHours())}:${p(t.getUTCMinutes())}`;
 };
 
-async function teacherPage(env) {
+async function teacherPage(env, key) {
   const { results } = await env.DB.prepare(
     `SELECT s.id, s.kind, s.student_no, s.name, s.team, s.role, s.body, s.script, s.file_name, s.file_chunks, s.created_at,
             (SELECT COUNT(*) FROM file_chunks c WHERE c.sub_id = s.id) AS saved
@@ -239,9 +240,11 @@ h1{font-size:22px}h2{font-size:18px;margin-top:32px}small{font-weight:400;color:
 table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{border:1px solid #999;padding:6px 8px;text-align:left;vertical-align:top}
 th{background:#eee;white-space:nowrap}td.body{white-space:pre-wrap;word-break:break-word;min-width:240px}
-button{margin-top:6px;padding:6px 10px;font-size:14px}.wrap{overflow-x:auto}
+button{margin-top:6px;padding:6px 10px;font-size:14px}
+a.xl{display:inline-block;padding:8px 14px;background:#1d6f42;color:#fff;border-radius:6px;text-decoration:none;font-weight:600}.wrap{overflow-x:auto}
 </style></head><body>
 <h1>작가와의 만남 제출 목록 <small>전체 ${results.length}건 · 새로고침하면 최신 내용</small></h1>
+<p><a class="xl" href="/t/${key}/xlsx">엑셀로 내려받기</a> <small>종류별 시트 · 첨부파일은 이름만 들어가니 파일은 아래 버튼으로 받아 주세요.</small></p>
 <p>이 주소를 아는 사람은 누구나 볼 수 있습니다. 선생님들끼리만 공유해 주세요.</p>
 <div class="wrap">${sections}</div>
 <script>
@@ -272,4 +275,105 @@ document.addEventListener('click', async (e) => {
 });
 </script></body></html>`;
   return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
+// ---------- 엑셀 내려받기 ----------
+// 최소구현: 라이브러리 없이 압축하지 않은 zip으로 .xlsx를 만든다. 글자만 담기므로 크기는 문제되지 않는다.
+const CRC = Array.from({ length: 256 }, (_, n) => {
+  for (let k = 0; k < 8; k++) n = n & 1 ? 0xedb88320 ^ (n >>> 1) : n >>> 1;
+  return n >>> 0;
+});
+const crc32 = (b) => {
+  let c = 0xffffffff;
+  for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+
+function zip(files) {
+  const enc = new TextEncoder();
+  const head = (sig, size) => { const v = new DataView(new ArrayBuffer(size)); v.setUint32(0, sig, true); return v; };
+  const out = [], dir = [];
+  let off = 0;
+  for (const [name, text] of files) {
+    const n = enc.encode(name), d = enc.encode(text), crc = crc32(d);
+    const L = head(0x04034b50, 30);
+    L.setUint16(4, 20, true); L.setUint32(14, crc, true); L.setUint32(18, d.length, true); L.setUint32(22, d.length, true); L.setUint16(26, n.length, true);
+    const C = head(0x02014b50, 46);
+    C.setUint16(4, 20, true); C.setUint16(6, 20, true); C.setUint32(16, crc, true); C.setUint32(20, d.length, true); C.setUint32(24, d.length, true);
+    C.setUint16(28, n.length, true); C.setUint32(42, off, true);
+    out.push(new Uint8Array(L.buffer), n, d);
+    dir.push(new Uint8Array(C.buffer), n);
+    off += 30 + n.length + d.length;
+  }
+  const size = dir.reduce((s, x) => s + x.length, 0);
+  const E = head(0x06054b50, 22);
+  E.setUint16(8, files.length, true); E.setUint16(10, files.length, true); E.setUint32(12, size, true); E.setUint32(16, off, true);
+  return new Blob([...out, ...dir, new Uint8Array(E.buffer)]);
+}
+
+// 엑셀이 못 읽는 제어문자는 빼고 XML 특수문자는 바꾼다 (셀은 모두 글자로만 넣어 수식으로 실행되지 않음)
+const xml = (s) => esc(String(s).replace(/[^\t\n\r -퟿-�\u{10000}-\u{10ffff}]/gu, ''));
+const col = (i) => String.fromCharCode(65 + i);
+
+function sheetXml(header, widths, rows) {
+  const cell = (v, r, i, s) => `<c r="${col(i)}${r}" t="inlineStr" s="${s}"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
+  const all = [header, ...rows].map((row, r) => `<row r="${r + 1}">${row.map((v, i) => cell(v, r + 1, i, r ? 1 : 2)).join('')}</row>`);
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
+<cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>
+<sheetData>${all.join('')}</sheetData></worksheet>`;
+}
+
+// 한국 시간으로 "2026-11-30 12:05" 꼴 (엑셀에서 글자 순 정렬이 시간 순이 되게)
+const kstFull = (iso) => new Date(new Date(iso).getTime() + 9 * 3600 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+
+async function excelFile(env) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.kind, s.student_no, s.name, s.team, s.role, s.body, s.script, s.file_name, s.file_chunks, s.created_at,
+            (SELECT COUNT(*) FROM file_chunks c WHERE c.sub_id = s.id) AS saved
+     FROM submissions s ORDER BY s.student_no, s.id`
+  ).all();
+  const sheets = Object.entries(KINDS).map(([kind, title]) => {
+    const header = ['마지막 제출', '학번', '이름', kind === 'helper' ? '분야' : '팀원', kind === 'helper' ? '한 줄 소개' : '내용'];
+    const widths = [17, 8, 10, 20, 60];
+    if (kind === 'gobaek') header.push('공연 대본'), widths.push(60);
+    if (FILE_RULE[kind]) header.push('첨부파일'), widths.push(30);
+    const rows = results.filter((r) => r.kind === kind).map((r) => {
+      const row = [kstFull(r.created_at), r.student_no, r.name, r.team || r.role, r.body];
+      if (kind === 'gobaek') row.push(r.script);
+      if (FILE_RULE[kind]) row.push(r.file_name && r.saved !== r.file_chunks ? `${r.file_name} (올리다 끊김, 다시 제출 필요)` : r.file_name);
+      return row;
+    });
+    return [title, sheetXml(header, widths, rows)];
+  });
+
+  const ns = 'http://schemas.openxmlformats.org';
+  const files = [
+    ['[Content_Types].xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="${ns}/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
+${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
+    ['_rels/.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${ns}/package/2006/relationships"><Relationship Id="r1" Type="${ns}/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>`],
+    ['xl/workbook.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<workbook xmlns="${ns}/spreadsheetml/2006/main" xmlns:r="${ns}/officeDocument/2006/relationships"><sheets>${sheets.map(([t], i) => `<sheet name="${xml(t)}" sheetId="${i + 1}" r:id="s${i + 1}"/>`).join('')}</sheets></workbook>`],
+    ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="${ns}/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="s${i + 1}" Type="${ns}/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="st" Type="${ns}/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    // 스타일 0: 기본, 1: 줄바꿈+위 정렬(긴 글이 칸 안에서 보이게), 2: 머리글 굵게+회색 바탕
+    ['xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="${ns}/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts>
+<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEEEEE"/></patternFill></fill></fills>
+<borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs>
+<cellXfs count="3"><xf/><xf applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+    ...sheets.map(([, x], i) => [`xl/worksheets/sheet${i + 1}.xml`, x]),
+  ];
+  const day = kstFull(new Date().toISOString()).slice(5, 10).replace('-', '');
+  const fname = encodeURIComponent(`작가와의만남_제출목록_${day}.xlsx`);
+  return new Response(zip(files), {
+    headers: {
+      'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      'content-disposition': `attachment; filename="book.xlsx"; filename*=UTF-8''${fname}`,
+      'cache-control': 'no-store',
+    },
+  });
 }

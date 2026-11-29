@@ -125,4 +125,13 @@ assert.deepEqual(await mine(B), {});
 assert.equal((await (await login({ ...A, name: '홍길순' })).json()).name, '홍길순');
 assert.equal(db.prepare("SELECT COUNT(*) AS n FROM submissions WHERE name = '홍길순'").get().n, 4);
 
+// 11. 엑셀 내려받기: 열쇠가 맞아야 하고, 교사 화면에 버튼이 있다
+assert.equal((await call('/t/wrongkey/xlsx')).status, 404);
+assert.ok((await (await call('/t/testkey1')).text()).includes('href="/t/testkey1/xlsx"'));
+await post('/api/submit', { ...B, kind: 'helper', role: '사회자', body: '=1+1 \u0007벨' });
+r = await call('/t/testkey1/xlsx');
+assert.equal(r.status, 200);
+const { writeFileSync } = await import('node:fs');
+writeFileSync('/tmp/book-test.xlsx', Buffer.from(await r.arrayBuffer()));
+
 console.log('모든 점검 통과');

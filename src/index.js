@@ -315,13 +315,72 @@ function zip(files) {
 const xml = (s) => esc(String(s).replace(/[^\t\n\r -퟿-�\u{10000}-\u{10ffff}]/gu, ''));
 const col = (i) => String.fromCharCode(65 + i);
 
-function sheetXml(header, widths, rows) {
-  const cell = (v, r, i, s) => `<c r="${col(i)}${r}" t="inlineStr" s="${s}"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
-  const all = [header, ...rows].map((row, r) => `<row r="${r + 1}">${row.map((v, i) => cell(v, r + 1, i, r ? 1 : 2)).join('')}</row>`);
+// shade(r): 그 줄(1부터, 머리글 제외)에 회색 바탕을 줄지. 숫자는 숫자 칸으로 넣어 정렬·합계가 되게 한다
+function sheetXml(header, widths, rows, shade = () => false) {
+  const cell = (v, r, i, s) =>
+    typeof v === 'number'
+      ? `<c r="${col(i)}${r}" s="${s}"><v>${v}</v></c>`
+      : `<c r="${col(i)}${r}" t="inlineStr" s="${s}"><is><t xml:space="preserve">${xml(v)}</t></is></c>`;
+  const all = [header, ...rows].map((row, r) => `<row r="${r + 1}">${row.map((v, i) => cell(v, r + 1, i, !r ? 2 : shade(r) ? 3 : 1)).join('')}</row>`);
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
 <cols>${widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols>
-<sheetData>${all.join('')}</sheetData></worksheet>`;
+<sheetData>${all.join('')}</sheetData><autoFilter ref="A1:${col(header.length - 1)}${rows.length + 1}"/></worksheet>`;
+}
+
+// 학번 "1203" → 학년 1, 반 2, 번호 3 (끝 두 자리가 번호, 맨 앞이 학년, 그 사이가 반)
+const splitNo = (no) => [Number(no[0]), Number(no.slice(1, -2)) || 0, Number(no.slice(-2))];
+
+// 반별 명렬: 학생 한 명이 한 줄. 팀원 칸에 적힌 학생도 글 작성자로 넣고 비고에 대표 제출자를 적는다
+function rosterSheets(results) {
+  const map = new Map();
+  const get = (no, name) => {
+    if (!map.has(no)) map.set(no, { name, books: new Set(), helper: '', q: '', notes: [] });
+    return map.get(no);
+  };
+  for (const r of results) {
+    const s = get(r.student_no, r.name);
+    if (r.kind === 'helper') s.helper = r.role;
+    else if (r.kind === 'question') s.q = '○';
+    else {
+      s.books.add(KINDS[r.kind]);
+      // 팀원 칸의 "1205김명진, 1207 김정훈" 꼴에서 학번과 이름을 뽑는다
+      const who = r.name === r.student_no ? r.student_no : `${r.student_no} ${r.name}`;
+      const mates = [...r.team.matchAll(/(\d{3,6})\s*([가-힣]+)/g)].filter((m) => m[1] !== r.student_no);
+      for (const [, no, name] of mates) {
+        const t = get(no, name);
+        t.books.add(KINDS[r.kind]);
+        t.notes.push(`${KINDS[r.kind]} 팀원 (대표 제출 ${who})`);
+      }
+      if (mates.length) s.notes.push(`${KINDS[r.kind]} 팀 대표 제출`);
+    }
+  }
+  const nos = [...map.keys()].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+  const rows = nos.map((no) => {
+    const s = map.get(no);
+    // 이름 칸에 학번을 적은 학생은 이름을 비우고 확인하라고 적는다
+    const noName = s.name === no || !s.name;
+    if (noName) s.notes.push('이름 미기재 - 확인 필요');
+    return [...splitNo(no), no, noName ? '' : s.name, [...s.books].join(', '), s.helper, s.q, s.notes.join(' / ')];
+  });
+  // 반이 바뀌는 첫 줄에 회색 바탕을 줘 반 경계가 보이게
+  const shade = (r) => r === 1 || rows[r - 1][1] !== rows[r - 2][1] || rows[r - 1][0] !== rows[r - 2][0];
+  const roster = sheetXml(
+    ['학년', '반', '번호', '학번', '이름', '글 (도서)', '재능기부 도우미', '작가님께 질문', '비고'],
+    [6, 5, 6, 8, 10, 30, 15, 13, 45], rows, shade);
+
+  // 반별 집계: 반마다 참여 학생, 글, 도우미, 질문 인원
+  const cnt = new Map();
+  for (const [g, c, , , , book, helper, q] of rows) {
+    const k = `${g}-${c}`;
+    if (!cnt.has(k)) cnt.set(k, [g, c, 0, 0, 0, 0]);
+    const x = cnt.get(k);
+    x[2]++; x[3] += book ? 1 : 0; x[4] += helper ? 1 : 0; x[5] += q ? 1 : 0;
+  }
+  const sum = [...cnt.values()];
+  const total = ['합계', '', ...[2, 3, 4, 5].map((i) => sum.reduce((a, x) => a + x[i], 0))];
+  const summary = sheetXml(['학년', '반', '참여 학생', '글', '도우미', '질문'], [8, 6, 11, 8, 8, 8], [...sum, total]);
+  return [['반별 명렬', roster], ['반별 집계', summary]];
 }
 
 // 한국 시간으로 "2026-11-30 12:05" 꼴 (엑셀에서 글자 순 정렬이 시간 순이 되게)
@@ -346,6 +405,7 @@ async function excelFile(env) {
     });
     return [title, sheetXml(header, widths, rows)];
   });
+  sheets.unshift(...rosterSheets(results));
 
   const ns = 'http://schemas.openxmlformats.org';
   const files = [
@@ -359,12 +419,12 @@ ${sheets.map((_, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" Co
 <workbook xmlns="${ns}/spreadsheetml/2006/main" xmlns:r="${ns}/officeDocument/2006/relationships"><sheets>${sheets.map(([t], i) => `<sheet name="${xml(t)}" sheetId="${i + 1}" r:id="s${i + 1}"/>`).join('')}</sheets></workbook>`],
     ['xl/_rels/workbook.xml.rels', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Relationships xmlns="${ns}/package/2006/relationships">${sheets.map((_, i) => `<Relationship Id="s${i + 1}" Type="${ns}/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="st" Type="${ns}/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
-    // 스타일 0: 기본, 1: 줄바꿈+위 정렬(긴 글이 칸 안에서 보이게), 2: 머리글 굵게+회색 바탕
+    // 스타일 0: 기본, 1: 줄바꿈+위 정렬(긴 글이 칸 안에서 보이게), 2: 머리글 굵게+회색 바탕, 3: 1에 옅은 회색 바탕(반 경계)
     ['xl/styles.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="${ns}/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="맑은 고딕"/></font><font><b/><sz val="11"/><name val="맑은 고딕"/></font></fonts>
-<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEEEEE"/></patternFill></fill></fills>
+<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEEEEEE"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFF2F2F2"/></patternFill></fill></fills>
 <borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs>
-<cellXfs count="3"><xf/><xf applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
+<cellXfs count="4"><xf/><xf applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf><xf fontId="1" fillId="2" applyFont="1" applyFill="1"/><xf fillId="3" applyFill="1" applyAlignment="1"><alignment wrapText="1" vertical="top"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>`],
     ...sheets.map(([, x], i) => [`xl/worksheets/sheet${i + 1}.xml`, x]),
   ];
   const day = kstFull(new Date().toISOString()).slice(5, 10).replace('-', '');

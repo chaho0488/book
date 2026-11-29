@@ -133,5 +133,15 @@ r = await call('/t/testkey1/xlsx');
 assert.equal(r.status, 200);
 const { writeFileSync } = await import('node:fs');
 writeFileSync('/tmp/book-test.xlsx', Buffer.from(await r.arrayBuffer()));
+// 반별 명렬 확인용: 팀원 칸에 적힌 학생과 이름 칸에 학번을 적은 학생
+const D = { student_no: '1114', password: 'pass2' };
+await login({ ...D, name: '1114' });
+await post('/api/submit', { ...D, kind: 'bognar', body: '설명', team: '1205김명진, 1207 김정훈', file_name: 'p.png', file_size: 4 });
+const x2 = Buffer.from(await (await call('/t/testkey1/xlsx')).arrayBuffer());
+writeFileSync('/tmp/book-test2.xlsx', x2);
+// 압축하지 않은 zip이라 시트 글자를 그대로 찾아 확인할 수 있다
+const xs = x2.toString('utf8');
+assert.ok(xs.includes('반별 명렬') && xs.includes('반별 집계'));
+assert.ok(xs.includes('보그나르 주식회사 팀원 (대표 제출 1114)') && xs.includes('이름 미기재 - 확인 필요'));
 
 console.log('모든 점검 통과');

@@ -90,7 +90,8 @@ textarea{min-height:160px;resize:vertical}
 <script>
 // 종류별 화면 설정: 제목, 안내, 내용 칸 이름, 보여 줄 칸
 const KINDS = {
-  gray: { title: '회색 인간', guide: '작품을 읽고 떠오른 생각을 5줄 내외로 자유롭게 써 보세요. 작성이 막막하다면 이런 질문에서 시작해도 좋습니다: 나를 회색으로 만드는 것은? · 마지막 장면 다음 이야기는? 선정된 작품은 행사 당일 전시됩니다.', body: '나의 글', show: ['body'] },
+  gray: { title: '회색 인간', guide: '작품을 읽고 떠오른 생각을 5줄 내외로 자유롭게 써 보세요. 작성이 막막하다면 이런 질문에서 시작해도 좋습니다: 나를 회색으로 만드는 것은? · 마지막 장면 다음 이야기는? 선정된 작품은 행사 당일 전시됩니다. 낭독 녹음을 안내받은 학생은 아래에 녹음 파일도 올려 주세요.', body: '나의 글', show: ['body', 'file'],
+    file: { label: '낭독 녹음 파일 (안내받은 학생만)', hint: '휴대폰 녹음 파일(.m4a .mp3 .wav 등) · 10MB 이하', accept: 'audio/*,.m4a,.mp3,.wav,.aac,.amr,.3gp,.3ga,.ogg,.opus,.webm,.caf', ext: /\.(m4a|mp3|wav|aac|amr|3gp|3ga|ogg|opus|webm|mp4|caf)$/i, msg: '휴대폰 녹음 파일(.m4a, .mp3, .wav 등)만 올릴 수 있습니다.', optional: true } },
   bognar: { title: '보그나르 주식회사', guide: '소설 속 기술을 참고해 새로운 미래 제품을 기획하고, 그 제품을 판매하는 광고 포스터를 한 장으로 만들어 올려 주세요. 제품 설명은 간단히 적습니다. 이왕이면 본인의 전공 지식을 활용하면 더 좋습니다. 우수 팀은 행사 당일 무대에서 발표합니다.', body: '제품 설명 (간단하게, 300자 이내)', short: true, show: ['team', 'body', 'file'],
     file: { label: '광고 포스터 1장 (꼭 올려 주세요)', hint: '그림(.jpg .png) · PDF · PPT · 10MB 이하', accept: '.jpg,.jpeg,.png,.pdf,.ppt,.pptx', ext: /\.(jpe?g|png|pdf|pptx?)$/i, msg: '그림(.jpg, .png), PDF, PPT 파일만 올릴 수 있습니다.', need: '광고 포스터 파일을 올려 주세요.' } },
   gobaek: { title: '고백은 이미 본 장면', guide: '책 속 이야기를 바탕으로, 행사 당일 무대에서 공연할 짧은 연극 한 장면의 대본(시나리오)을 내 주세요. 휴대폰 메모 등에서 쓴 내용을 복사해 붙여넣거나, 한글 파일로 올리면 됩니다. 줄거리는 간단히만 적습니다. 우수 팀은 행사 당일 무대에서 공연합니다.', body: '줄거리 (간단하게, 300자 이내)', short: true, show: ['team', 'body', 'script', 'file'],
@@ -202,7 +203,7 @@ form.addEventListener('submit', async (e) => {
   // 서버에서도 똑같이 검사하지만, 보내기 전에 먼저 알려 준다
   if (kind === 'helper' && !data.role) return setMsg('msg', '도우미 분야를 골라 주세요.', true);
   if (kind !== 'helper' && !data.body) return setMsg('msg', '내용을 적어 주세요.', true);
-  if (rule && !file && !(it && it.file_ok) && !data.script) return setMsg('msg', rule.need, true);
+  if (rule && !rule.optional && !file && !(it && it.file_ok) && !data.script) return setMsg('msg', rule.need, true);
   if (file) {
     if (!rule.ext.test(file.name)) return setMsg('msg', rule.msg, true);
     if (file.size > MAX_FILE) return setMsg('msg', '파일은 10MB 이하만 올릴 수 있습니다.', true);

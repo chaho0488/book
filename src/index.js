@@ -12,6 +12,8 @@ const ROLES = ['사회자', '손재주', '미적감각'];
 // 파일을 받는 종류와 허용 확장자
 const FILE_RULE = {
   bognar: { ext: /\.(jpe?g|png|pdf|pptx?)$/i, msg: '그림(.jpg, .png), PDF, PPT 파일만 올릴 수 있습니다.', need: '광고 포스터 파일을 올려 주세요.' },
+  // 회색 인간은 영상에 넣을 낭독 녹음을 선정된 학생만 올리므로 파일이 없어도 된다
+  gray: { ext: /\.(m4a|mp3|wav|aac|amr|3gp|3ga|ogg|opus|webm|mp4|caf)$/i, msg: '휴대폰 녹음 파일(.m4a, .mp3, .wav 등)만 올릴 수 있습니다.', optional: true },
   gobaek: { ext: /\.(hwpx?|txt)$/i, msg: '한글 파일(.hwp, .hwpx) 또는 텍스트 파일(.txt)만 올릴 수 있습니다.', need: '공연 대본을 붙여넣거나 한글 파일로 올려 주세요.' },
 };
 // 보그나르 설명과 고백은 줄거리는 간단히만 받는다
@@ -130,7 +132,7 @@ async function submit(req, env) {
   if (kind !== 'helper' && !body) return json({ error: '내용을 적어 주세요.' }, 400);
   const rule = FILE_RULE[kind];
   // 잘라서 저장하면 학생 글이 말없이 사라지므로 길면 돌려보낸다
-  if (rule && body.length > SHORT_BODY) return json({ error: `설명은 ${SHORT_BODY}자 이내로 간단히 적어 주세요.` }, 400);
+  if (rule && !rule.optional && body.length > SHORT_BODY) return json({ error: `설명은 ${SHORT_BODY}자 이내로 간단히 적어 주세요.` }, 400);
 
   const old = await env.DB.prepare(
     `SELECT s.id, s.file_name, s.file_size, s.file_chunks,
@@ -150,7 +152,7 @@ async function submit(req, env) {
     fileChunks = Math.ceil(fileSize / CHUNK_BYTES);
   }
   // 보그나르 PPT, 고백은 대본은 꼭 있어야 한다 (전에 올린 파일이 온전하면 글만 고칠 수 있음). 고백은 대본은 붙여넣은 글이어도 된다
-  if (rule && !newFile && !(old && old.file_ok) && !script) return json({ error: rule.need }, 400);
+  if (rule && !rule.optional && !newFile && !(old && old.file_ok) && !script) return json({ error: rule.need }, 400);
 
   const token = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -219,7 +221,7 @@ async function teacherPage(env, key) {
           if (r.file_name) {
             file =
               r.saved === r.file_chunks
-                ? `<button type="button" data-id="${r.id}" data-n="${r.file_chunks}" data-name="${esc(r.file_name)}">${esc(r.file_name)} 내려받기</button>`
+                ? `<button type="button" data-id="${r.id}" data-n="${r.file_chunks}" data-name="${esc(`${r.student_no}_${r.name}_${r.file_name}`)}">${esc(r.file_name)} 내려받기</button>`
                 : `<em>${esc(r.file_name)} (올리다 끊김, 다시 제출 필요)</em>`;
           }
           return `<tr><td>${kst(r.created_at)}</td><td>${esc(r.student_no)}</td><td>${esc(r.name)}</td><td>${esc(r.team || r.role)}</td><td class="body">${esc(r.body)}${r.script ? `\n\n[공연 대본]\n${esc(r.script)}` : ''}${file ? `<div>${file}</div>` : ''}</td></tr>`;

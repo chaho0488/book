@@ -144,4 +144,18 @@ const xs = x2.toString('utf8');
 assert.ok(xs.includes('반별 명렬') && xs.includes('반별 집계'));
 assert.ok(xs.includes('보그나르 주식회사 팀원 (대표 제출 1114)') && xs.includes('이름 미기재 - 확인 필요'));
 
+// 12. 회색 인간 낭독 녹음: 없어도 글만 낼 수 있고, 녹음 파일만 받으며, 긴 글도 그대로 받는다
+const E = { student_no: '1602', password: 'rec1' };
+await login({ ...E, name: '김동욱' });
+assert.equal((await post('/api/submit', { ...E, kind: 'gray', body: '가'.repeat(500) })).status, 200);
+assert.equal((await post('/api/submit', { ...E, kind: 'gray', body: '글', file_name: '녹음.hwp', file_size: 10 })).status, 400);
+r = await post('/api/submit', { ...E, kind: 'gray', body: '가'.repeat(500), file_name: '새로운 녹음.m4a', file_size: 4 });
+const v = await r.json();
+assert.equal(v.chunks, 1);
+assert.equal((await call(`/api/chunk?id=${v.id}&seq=0&token=${v.token}`, { method: 'POST', body: 'AAAA' })).status, 200);
+const gr = (await mine(E)).gray;
+assert.ok(gr.file_ok === 1 && gr.body.length === 500);
+// 교사 화면에서는 학번_이름이 붙은 이름으로 내려받는다
+assert.ok((await (await call('/t/testkey1')).text()).includes('data-name="1602_김동욱_새로운 녹음.m4a"'));
+
 console.log('모든 점검 통과');

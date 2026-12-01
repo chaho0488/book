@@ -40,10 +40,11 @@ export default {
       if (req.method === 'POST' && url.pathname === '/api/login') return await login(req, env);
       if (req.method === 'POST' && url.pathname === '/api/submit') return await submit(req, env);
       if (req.method === 'POST' && url.pathname === '/api/chunk') return await saveChunk(req, url, env);
-      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk|\/xlsx)?$/);
-      if (req.method === 'GET' && m) {
+      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk|\/xlsx|\/reset)?$/);
+      if (m && (req.method === 'GET' || m[2] === '/reset')) {
         const row = await env.DB.prepare("SELECT value FROM config WHERE key = 'admin_key'").first();
         if (!row || row.value !== m[1]) return new Response('Not found', { status: 404 });
+        if (m[2] === '/reset') return req.method === 'POST' ? await resetPw(req, env) : new Response('Not found', { status: 404 });
         if (m[2] === '/xlsx') return await excelFile(env);
         return m[2] ? await readChunk(url, env) : await teacherPage(env, m[1]);
       }
@@ -90,6 +91,17 @@ async function auth(d, env, allowCreate) {
     .bind(studentNo, name, salt, await hashPw(salt, pw), new Date().toISOString())
     .run();
   return { st: { student_no: studentNo, name } };
+}
+
+// 비밀번호 초기화(교사 화면): 학생 줄만 지운다. 낸 글은 학번으로 남아 있어, 학생이 새 비밀번호로 들어오면 다시 보인다
+// 최소구현: 초기화 뒤 그 학생이 들어오기 전까지는 누구든 그 학번으로 새 비밀번호를 정할 수 있다. 학생이 바로 들어오게 안내한다.
+async function resetPw(req, env) {
+  const d = await readJson(req);
+  const no = d ? clean(d.student_no, 10) : '';
+  if (!/^\d{3,6}$/.test(no)) return json({ error: '학번을 숫자로 적어 주세요.' }, 400);
+  const r = await env.DB.prepare('DELETE FROM students WHERE student_no = ?').bind(no).run();
+  if (!(r.meta ? r.meta.changes : r.changes)) return json({ error: `${no} 학번으로 들어온 기록이 없습니다.` }, 404);
+  return json({ ok: true });
 }
 
 // 들어오기: 맞으면 내가 낸 것들을 돌려준다 (어느 기기에서든 같은 학번·비밀번호로 확인)
@@ -243,13 +255,23 @@ table{border-collapse:collapse;width:100%;font-size:14px}
 th,td{border:1px solid #999;padding:6px 8px;text-align:left;vertical-align:top}
 th{background:#eee;white-space:nowrap}td.body{white-space:pre-wrap;word-break:break-word;min-width:240px}
 button{margin-top:6px;padding:6px 10px;font-size:14px}
+#reset input{width:90px;padding:6px;font-size:14px}
 a.xl{display:inline-block;padding:8px 14px;background:#1d6f42;color:#fff;border-radius:6px;text-decoration:none;font-weight:600}.wrap{overflow-x:auto}
 </style></head><body>
 <h1>작가와의 만남 제출 목록 <small>전체 ${results.length}건 · 새로고침하면 최신 내용</small></h1>
 <p><a class="xl" href="/t/${key}/xlsx">엑셀로 내려받기</a> <small>종류별 시트 · 첨부파일은 이름만 들어가니 파일은 아래 버튼으로 받아 주세요.</small></p>
 <p>이 주소를 아는 사람은 누구나 볼 수 있습니다. 선생님들끼리만 공유해 주세요.</p>
+<form id="reset"><b>비밀번호 초기화</b> <input name="no" inputmode="numeric" maxlength="6" placeholder="학번" aria-label="초기화할 학번"> <button>초기화</button> <small>초기화한 뒤 학생은 학번·이름과 새 비밀번호로 들어오면 됩니다. 낸 글은 그대로 남습니다.</small></form>
 <div class="wrap">${sections}</div>
 <script>
+document.getElementById('reset').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const no = e.target.no.value.trim();
+  if (!no || !confirm(no + ' 학생의 비밀번호를 초기화할까요?')) return;
+  const r = await fetch(location.pathname + '/reset', { method: 'POST', body: JSON.stringify({ student_no: no }) });
+  alert(r.ok ? no + ' 초기화했습니다. 학생에게 새 비밀번호로 바로 들어오라고 알려 주세요.' : (await r.json()).error);
+  if (r.ok) e.target.no.value = '';
+});
 // 조각으로 저장된 파일을 차례로 받아 하나로 합쳐 내려받는다
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('button[data-id]');

@@ -158,4 +158,16 @@ assert.ok(gr.file_ok === 1 && gr.body.length === 500);
 // 교사 화면에서는 학번_이름이 붙은 이름으로 내려받는다
 assert.ok((await (await call('/t/testkey1')).text()).includes('data-name="1602_김동욱_새로운 녹음.m4a"'));
 
+// 13. 비밀번호 초기화: 열쇠가 맞아야 하고, 초기화 뒤 새 비밀번호로 들어오면 낸 글이 그대로 보인다
+const reset = (key, no) => call(`/t/${key}/reset`, { method: 'POST', body: JSON.stringify({ student_no: no }) });
+assert.equal((await reset('wrongkey', '1602')).status, 404);
+assert.equal((await call('/t/testkey1/reset')).status, 404);
+assert.equal((await reset('testkey1', '12a')).status, 400);
+assert.equal((await reset('testkey1', '9998')).status, 404);
+assert.equal((await reset('testkey1', '1602')).status, 200);
+const E2 = { student_no: '1602', password: 'new9' };
+assert.equal((await login({ ...E2, name: '김동욱' })).status, 200);
+assert.equal((await mine(E2)).gray.file_name, '새로운 녹음.m4a');
+assert.equal((await login(E)).status, 403);
+
 console.log('모든 점검 통과');

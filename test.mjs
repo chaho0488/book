@@ -170,4 +170,37 @@ assert.equal((await login({ ...E2, name: '김동욱' })).status, 200);
 assert.equal((await mine(E2)).gray.file_name, '새로운 녹음.m4a');
 assert.equal((await login(E)).status, 403);
 
+// 14. 강당 입장 확인: 한 학생은 한 번, 한 휴대폰으로는 한 명만, 결석·명단 밖은 거절
+const P1 = '11111111-1111-4111-8111-111111111111', P2 = '22222222-2222-4222-8222-222222222222';
+const ck = (no, device) => post('/api/checkin', { student_no: no, device });
+const st = async (device = '') => (await call('/api/attend' + (device ? '?device=' + device : ''))).json();
+let s0 = await st();
+assert.equal(s0.classes.length, 6);
+assert.equal(s0.classes.reduce((a, [, x]) => a + x.length, 0), 102);
+assert.ok(!JSON.stringify(s0.classes).includes('김주원'));
+assert.deepEqual(s0.absent, ['1110']);
+assert.equal((await ck('1201', P1)).status, 200);
+assert.equal((await ck('1201', P1)).status, 200); // 같은 폰으로 다시 눌러도 괜찮음
+assert.equal((await ck('1202', P1)).status, 409); // 한 폰에 두 명은 안 됨
+assert.match((await (await ck('1202', P1)).json()).error, /강준수/);
+assert.equal((await ck('1201', P2)).status, 409); // 이미 입장한 이름
+assert.equal((await ck('1110', P2)).status, 400); // 결석
+assert.equal((await ck('1502', P2)).status, 400); // 명단에서 뺀 학생
+assert.equal((await ck('1202', 'nope')).status, 400);
+s0 = await st(P1);
+assert.deepEqual(s0.on, ['1201']);
+assert.equal(s0.mine, '1201');
+assert.ok(!JSON.stringify(s0).includes(P1)); // 기기 번호는 밖으로 내보내지 않음
+// 교사: 열쇠가 맞아야 하고, 취소하면 그 폰으로 다시 입장할 수 있다
+const mark = (key, d) => call(`/t/${key}/attend`, { method: 'POST', body: JSON.stringify(d) });
+assert.equal((await mark('wrongkey', { student_no: '1301', on: true })).status, 404);
+assert.equal((await call('/t/testkey1/attend')).status, 404);
+assert.equal((await mark('testkey1', { student_no: '1110', on: true })).status, 200);
+assert.equal((await mark('testkey1', { student_no: '1201', on: false })).status, 200);
+assert.equal((await ck('1202', P1)).status, 200);
+assert.deepEqual((await st()).on.sort(), ['1110', '1202']);
+assert.equal((await mark('testkey1', { clear: true })).status, 200);
+assert.deepEqual((await st()).on, []);
+assert.ok((await (await call('/t/testkey1')).text()).includes('/screen?key=testkey1'));
+
 console.log('모든 점검 통과');

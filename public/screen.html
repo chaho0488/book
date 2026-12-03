@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>입장 현황 · 작가와의 만남</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
+<style>
+:root{
+  --bg:#121211;        /* 강당 스크린 바탕: 푸른 기 없는 검정 */
+  --off:#1f1f1d;       /* 아직 안 온 칸 */
+  --off-text:#9a9a92;  /* 안 온 이름 (바탕 대비 6:1) */
+  --line:#34342f;
+  --text:#f4f3ee;
+  --lit:#ffd93b;       /* 불 켜진 칸: 행사 사이트와 같은 노랑 */
+  --lit-text:#141300;
+  --font:"Pretendard Variable",Pretendard,system-ui,sans-serif;
+  --u:min(1.85vw,3.1vh); /* 화면 크기에 맞춰 모든 글자·간격이 함께 커지고 작아지는 단위 */
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--text);font-family:var(--font);word-break:keep-all;font-variant-numeric:tabular-nums;
+  display:flex;flex-direction:column;padding:calc(var(--u)*.9) calc(var(--u)*1.1);gap:calc(var(--u)*.8);font-size:var(--u)}
+header{display:flex;align-items:flex-end;justify-content:space-between;gap:var(--u)}
+h1{margin:0;font-size:calc(var(--u)*1.1);font-weight:600;color:var(--off-text);letter-spacing:-.01em}
+h1 b{display:block;color:var(--text);font-size:calc(var(--u)*1.6);font-weight:800}
+.count{display:flex;align-items:baseline;gap:calc(var(--u)*.4);line-height:1}
+.count b{font-size:calc(var(--u)*3.4);font-weight:800;color:var(--lit)}
+.count span{font-size:calc(var(--u)*1.6);font-weight:600;color:var(--off-text)}
+.count small{font-size:var(--u);color:var(--off-text);margin-left:calc(var(--u)*.6)}
+#net{font-size:calc(var(--u)*.8);color:#ff9a8a;min-height:1em}
+main{flex:1;min-height:0;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(2,1fr);gap:calc(var(--u)*.8) calc(var(--u)*1.1)}
+section{display:flex;flex-direction:column;min-height:0;gap:calc(var(--u)*.35)}
+h2{margin:0;display:flex;justify-content:space-between;align-items:baseline;font-size:calc(var(--u)*1.1);font-weight:800;
+  padding-bottom:calc(var(--u)*.25);border-bottom:2px solid var(--line)}
+h2 span{font-weight:600;color:var(--off-text)}
+h2 span.full{color:var(--lit)}
+.grid{flex:1;min-height:0;display:grid;grid-template-columns:repeat(4,1fr);grid-template-rows:repeat(var(--rows,5),1fr);gap:calc(var(--u)*.3)}
+.s{display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:calc(var(--u)*.3);
+  background:var(--off);color:var(--off-text);font:inherit;font-weight:600;border:0;padding:0;min-height:0;
+  transition:background-color .5s ease,color .5s ease}
+.s small{font-size:calc(var(--u)*.6);font-weight:600}
+.s.on{background:var(--lit);color:var(--lit-text);font-weight:800}
+.s.new{animation:glow 1.6s ease-out}
+@keyframes glow{0%{box-shadow:0 0 0 0 rgba(255,217,59,.9)}100%{box-shadow:0 0 0 calc(var(--u)*.8) rgba(255,217,59,0)}}
+.s.absent{background:transparent;outline:1px dashed var(--line);outline-offset:-1px}
+button.s{cursor:pointer}
+button.s:focus-visible{outline:3px solid var(--text);outline-offset:2px}
+footer{display:none;font-size:15px;color:var(--off-text);gap:12px;align-items:center;flex-wrap:wrap}
+.teacher footer{display:flex}
+footer button{font:inherit;font-weight:700;padding:10px 16px;min-height:44px;border-radius:6px;border:1px solid #6b3a33;background:transparent;color:#ff9a8a;cursor:pointer}
+/* 세로 화면(선생님 폰)에서는 반을 한 줄에 하나씩 쌓고 스크롤한다 */
+@media (max-aspect-ratio:1/1){
+  :root{--u:max(15px,3.6vw)}
+  body{height:auto;min-height:100%}
+  main{grid-template-columns:1fr;grid-template-rows:none}
+  .grid{grid-template-rows:none;grid-auto-rows:calc(var(--u)*2.6)}
+}
+@media (prefers-reduced-motion:reduce){.s{transition:none}.s.new{animation:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>김동식 작가와의 만남<b>입장 현황</b></h1>
+  <div>
+    <div class="count" aria-live="polite"><b id="n">0</b><span id="total">/ 0</span><small id="ab"></small></div>
+    <div id="net"></div>
+  </div>
+</header>
+<main id="board"></main>
+<footer>선생님 모드: 이름을 누르면 입장 처리하거나 취소합니다. <button type="button" id="clear">전체 초기화</button></footer>
+<script>
+// 주소 끝에 ?key=교사용 열쇠 가 있으면 이름을 눌러 입장/취소할 수 있다 (교사용 목록 화면의 링크로 연다)
+const key = new URLSearchParams(location.search).get('key');
+if (key) document.body.classList.add('teacher');
+const board = document.getElementById('board');
+const tiles = new Map(); // 학번 → 칸
+let classes = null, absent = [], on = new Set(), first = true;
+
+function build() {
+  board.innerHTML = '';
+  // 모든 반의 칸 높이를 같게: 가장 긴 반의 줄 수에 맞춘다
+  board.style.setProperty('--rows', Math.max(...classes.map(([, st]) => Math.ceil(st.length / 4))));
+  for (const [label, st] of classes) {
+    const sec = document.createElement('section');
+    sec.innerHTML = '<h2><b></b><span></span></h2><div class="grid"></div>';
+    sec.querySelector('b').textContent = label;
+    for (const [no, name] of st) {
+      const t = document.createElement(key ? 'button' : 'div');
+      t.className = 's';
+      if (key) t.type = 'button';
+      t.dataset.no = no;
+      t.dataset.name = name;
+      t.textContent = name;
+      sec.querySelector('.grid').append(t);
+      tiles.set(no, t);
+    }
+    board.append(sec);
+  }
+}
+
+function paint(next) {
+  for (const [no, t] of tiles) {
+    const lit = next.has(no);
+    const isAbsent = absent.includes(no) && !lit;
+    // 처음 그릴 때는 반짝이지 않고, 새로 들어온 학생만 반짝인다
+    if (lit && !on.has(no) && !first) { t.classList.remove('new'); void t.offsetWidth; t.classList.add('new'); }
+    t.classList.toggle('on', lit);
+    t.classList.toggle('absent', isAbsent);
+    t.innerHTML = '';
+    t.append(t.dataset.name);
+    if (isAbsent) { const s = document.createElement('small'); s.textContent = '결석'; t.append(s); }
+    t.setAttribute('aria-label', t.dataset.name + (lit ? ' 입장' : isAbsent ? ' 결석' : ' 아직 안 옴'));
+  }
+  // 결석생은 전체 수에서 빼되, 선생님이 입장 처리했으면 센다
+  let total = 0, abs = 0;
+  for (const sec of board.children) {
+    const ts = [...sec.querySelectorAll('.s')];
+    const need = ts.filter((t) => !t.classList.contains('absent'));
+    const got = ts.filter((t) => t.classList.contains('on')).length;
+    const span = sec.querySelector('h2 span');
+    span.textContent = got + ' / ' + need.length;
+    span.classList.toggle('full', got === need.length);
+    total += need.length; abs += ts.length - need.length;
+  }
+  document.getElementById('n').textContent = next.size;
+  document.getElementById('total').textContent = '/ ' + total;
+  document.getElementById('ab').textContent = abs ? '결석 ' + abs : '';
+  on = next; first = false;
+}
+
+async function load() {
+  try {
+    const r = await fetch('/api/attend', { cache: 'no-store' });
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    if (!classes) { classes = d.classes; absent = d.absent; build(); }
+    paint(new Set(d.on.filter((no) => tiles.has(no))));
+    document.getElementById('net').textContent = '';
+  } catch {
+    document.getElementById('net').textContent = '연결이 끊겼습니다. 다시 연결하는 중…';
+  }
+}
+
+async function send(body) {
+  const r = await fetch('/t/' + encodeURIComponent(key) + '/attend', { method: 'POST', body: JSON.stringify(body) });
+  if (!r.ok) alert(r.status === 404 ? '선생님 주소가 맞지 않습니다. 교사용 목록 화면의 링크로 다시 열어 주세요.' : '처리하지 못했습니다. 다시 눌러 주세요.');
+  load();
+}
+
+if (key) {
+  board.addEventListener('click', (e) => {
+    const t = e.target.closest('.s');
+    if (!t) return;
+    const lit = on.has(t.dataset.no);
+    const msg = lit ? t.dataset.name + ' 학생의 입장을 취소할까요?\n(그 학생 휴대폰으로 다시 입장할 수 있게 됩니다)' : t.dataset.name + ' 학생을 입장 처리할까요?';
+    if (confirm(msg)) send({ student_no: t.dataset.no, on: !lit });
+  });
+  document.getElementById('clear').addEventListener('click', () => {
+    if (confirm('모든 학생을 입장 전 상태로 되돌립니다. 연습한 기록을 지울 때만 쓰세요.\n정말 초기화할까요?')) send({ clear: true });
+  });
+}
+
+load();
+setInterval(load, 2000);
+</script>
+</body>
+</html>

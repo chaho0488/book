@@ -1,5 +1,7 @@
 // 김동식 작가와의 만남 참여 사이트 (Cloudflare Worker + D1)
 // 학생 화면은 public/index.html, 여기는 제출 저장과 교사용 목록만 맡는다.
+// 강당 입장 확인: 학생 폰 public/in.html → /api/checkin, 스크린 public/screen.html ← /api/attend
+import { CLASSES, ABSENT } from './roster.js';
 
 const KINDS = {
   gray: '회색 인간',
@@ -40,11 +42,16 @@ export default {
       if (req.method === 'POST' && url.pathname === '/api/login') return await login(req, env);
       if (req.method === 'POST' && url.pathname === '/api/submit') return await submit(req, env);
       if (req.method === 'POST' && url.pathname === '/api/chunk') return await saveChunk(req, url, env);
-      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk|\/xlsx|\/reset)?$/);
-      if (m && (req.method === 'GET' || m[2] === '/reset')) {
+      if (req.method === 'GET' && url.pathname === '/api/attend') return await attendState(url, env);
+      if (req.method === 'POST' && url.pathname === '/api/checkin') return await checkin(req, env);
+      const m = url.pathname.match(/^\/t\/([a-z0-9]+)(\/chunk|\/xlsx|\/reset|\/attend)?$/);
+      if (m && (req.method === 'GET' || m[2] === '/reset' || m[2] === '/attend')) {
         const row = await env.DB.prepare("SELECT value FROM config WHERE key = 'admin_key'").first();
         if (!row || row.value !== m[1]) return new Response('Not found', { status: 404 });
-        if (m[2] === '/reset') return req.method === 'POST' ? await resetPw(req, env) : new Response('Not found', { status: 404 });
+        if (m[2] === '/reset' || m[2] === '/attend') {
+          if (req.method !== 'POST') return new Response('Not found', { status: 404 });
+          return m[2] === '/reset' ? await resetPw(req, env) : await markAttend(req, env);
+        }
         if (m[2] === '/xlsx') return await excelFile(env);
         return m[2] ? await readChunk(url, env) : await teacherPage(env, m[1]);
       }
@@ -210,6 +217,63 @@ async function readChunk(url, env) {
   return new Response(row.data, { headers: { 'content-type': 'text/plain' } });
 }
 
+// ---------- 강당 입장 확인 ----------
+const NAME = new Map(CLASSES.flatMap(([, st]) => st));
+
+// 운영 DB에 따로 표를 넣지 않아도 되게, 처음 쓸 때 한 번 만든다 (실패하면 다음 요청에서 다시)
+let attendReady = null;
+const ensureAttend = (env) =>
+  (attendReady ??= env.DB.prepare(
+    'CREATE TABLE IF NOT EXISTS attendance (student_no TEXT PRIMARY KEY, device TEXT UNIQUE, at TEXT NOT NULL)'
+  ).run().catch((e) => { attendReady = null; throw e; }));
+
+// 명단과 입장한 학번. device를 주면 그 휴대폰으로 입장한 학번(mine)도 알려 준다 (기기 번호 자체는 내보내지 않음)
+async function attendState(url, env) {
+  await ensureAttend(env);
+  const { results } = await env.DB.prepare('SELECT student_no, device FROM attendance').all();
+  const dev = url.searchParams.get('device');
+  const mine = dev ? results.find((r) => r.device === dev) : null;
+  return new Response(JSON.stringify({ classes: CLASSES, absent: ABSENT, on: results.map((r) => r.student_no), mine: mine ? mine.student_no : null }), {
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+}
+
+// 학생 입장: 한 학생은 한 번, 한 휴대폰(device)으로는 한 명만
+// 최소구현: device는 폰 브라우저에 저장한 임의 번호라 시크릿 모드·다른 브라우저로 열면 새 폰으로 보인다. 입구 선생님 확인으로 보완한다.
+async function checkin(req, env) {
+  const d = await readJson(req);
+  const no = d ? clean(d.student_no, 10) : '';
+  const device = d ? clean(d.device, 64) : '';
+  if (!NAME.has(no)) return json({ error: '명단에 없는 학생입니다. 반과 이름을 다시 골라 주세요.' }, 400);
+  if (ABSENT.includes(no)) return json({ error: '결석으로 되어 있는 학생입니다. 입구의 선생님께 말씀해 주세요.' }, 400);
+  if (!/^[0-9a-f-]{36}$/.test(device)) return json({ error: '이 휴대폰 정보를 읽지 못했습니다. 새로고침한 뒤 다시 눌러 주세요.' }, 400);
+  await ensureAttend(env);
+  await env.DB.prepare('INSERT INTO attendance (student_no, device, at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING')
+    .bind(no, device, new Date().toISOString()).run();
+  // 넣은 뒤 이 휴대폰이 누구로 입장했는지 보고 판단한다 (동시에 눌러도 학번·휴대폰 중복은 DB가 막음)
+  const used = await env.DB.prepare('SELECT student_no FROM attendance WHERE device = ?').bind(device).first();
+  if (used && used.student_no === no) return json({ ok: true, name: NAME.get(no) });
+  if (used) return json({ error: `이 휴대폰으로는 이미 ${NAME.get(used.student_no)} 학생이 입장했습니다. 한 휴대폰으로는 한 명만 입장할 수 있어요.` }, 409);
+  return json({ error: `${NAME.get(no)} 학생은 이미 입장했습니다. 내가 누르지 않았다면 입구의 선생님께 말씀해 주세요.` }, 409);
+}
+
+// 교사 스크린: 이름을 눌러 입장 처리/취소, 또는 전체 초기화(연습한 뒤 비우기)
+async function markAttend(req, env) {
+  const d = await readJson(req);
+  if (!d) return json({ error: '잘못된 요청입니다.' }, 400);
+  await ensureAttend(env);
+  if (d.clear === true) {
+    await env.DB.prepare('DELETE FROM attendance').run();
+    return json({ ok: true });
+  }
+  const no = clean(d.student_no, 10);
+  if (!NAME.has(no)) return json({ error: '명단에 없는 학번입니다.' }, 400);
+  // 선생님이 넣은 입장은 휴대폰 없이 기록한다. 취소하면 그 학생 휴대폰 기록도 같이 지워져 다시 입장할 수 있다
+  if (d.on) await env.DB.prepare('INSERT INTO attendance (student_no, device, at) VALUES (?, NULL, ?) ON CONFLICT DO NOTHING').bind(no, new Date().toISOString()).run();
+  else await env.DB.prepare('DELETE FROM attendance WHERE student_no = ?').bind(no).run();
+  return json({ ok: true });
+}
+
 // 한국 시간으로 "11/30 12:05" 꼴
 const kst = (iso) => {
   const t = new Date(new Date(iso).getTime() + 9 * 3600 * 1000);
@@ -260,6 +324,7 @@ a.xl{display:inline-block;padding:8px 14px;background:#1d6f42;color:#fff;border-
 </style></head><body>
 <h1>작가와의 만남 제출 목록 <small>전체 ${results.length}건 · 새로고침하면 최신 내용</small></h1>
 <p><a class="xl" href="/t/${key}/xlsx">엑셀로 내려받기</a> <small>종류별 시트 · 첨부파일은 이름만 들어가니 파일은 아래 버튼으로 받아 주세요.</small></p>
+<p><a href="/screen?key=${key}">강당 입장 현황 스크린 (선생님용: 이름을 누르면 입장/취소)</a></p>
 <p>이 주소를 아는 사람은 누구나 볼 수 있습니다. 선생님들끼리만 공유해 주세요.</p>
 <form id="reset"><b>비밀번호 초기화</b> <input name="no" inputmode="numeric" maxlength="6" placeholder="학번" aria-label="초기화할 학번"> <button>초기화</button> <small>초기화한 뒤 학생은 학번·이름과 새 비밀번호로 들어오면 됩니다. 낸 글은 그대로 남습니다.</small></form>
 <div class="wrap">${sections}</div>
